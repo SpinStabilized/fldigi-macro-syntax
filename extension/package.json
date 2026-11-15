@@ -44,6 +44,11 @@
         "scopeName": "source.mdf",
         "path": "./syntaxes/fldigi-mdf.tmLanguage.json"
       }
-    ]
+    ],
+    "configurationDefaults": {
+      "[fldigi-mdf]": {
+        "editor.defaultColorDecorators": "never"
+      }
+    }
   }
 }
