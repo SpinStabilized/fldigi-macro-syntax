@@ -23,10 +23,10 @@ Reload the VS Code window afterward. Grammar changes do not hot-reload.
 
 ## Diagnostics
 
-Each rule maps to real behaviour in fldigi's `loadMacros()` or `expandMacro()`.
+Each rule maps to real behavior in fldigi's `loadMacros()` or `expandMacro()`.
 
 | Code | Severity | Problem                                                              |
-|------|----------|----------------------------------------------------------------------|
+| ---- | -------- | -------------------------------------------------------------------- |
 | E001 | error    | Header missing or malformed, so nothing loads                        |
 | E002 | error    | Macro number outside 0-47, aborts the whole load                     |
 | E003 | error    | No space after the macro number, line is ignored                     |
