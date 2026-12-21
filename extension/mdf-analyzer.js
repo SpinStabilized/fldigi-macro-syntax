@@ -6,7 +6,8 @@
  * vscode.Diagnostic objects.
  *
  * Every rule here mirrors a specific behaviour in fldigi's
- * MACROTEXT::loadMacros() / expandMacro() (src/misc/macros.cxx). The point is
+ * MACROTEXT::loadMacros() / expandMacro() (src/misc/macros.cxx), or in
+ * get_tx_char() (src/dialogs/fl_digi.cxx) for '^' sequences. The point is
  * to surface failures that fldigi itself handles silently -- it will happily
  * load a broken file, drop macros, or overwrite your macro file with defaults
  * and never say a word.
@@ -386,7 +387,250 @@ function analyze(text, tagData) {
     });
   }
 
+  // ---- whole-macro rules -------------------------------------------------
+  const modems = new Set((tagData.modems || []).map((m) => m.toUpperCase()));
+  for (const body of collectBodies(lines, out)) {
+    checkMacroBody(body, tagSets, modems, out);
+  }
+
   return out;
+}
+
+/**
+ * What get_tx_char() does with each '^' sequence, and the tag that is the
+ * documented way to get it. Case matters: '^l' and '^c' are ordinary text.
+ * @type {Record<string, {effect: string, tag?: string}>}
+ */
+const CARET_CONTROLS = {
+  a: { effect: 'send avatar', tag: '<AVATAR>' },
+  A: { effect: 'send avatar', tag: '<AVATAR>' },
+  i: { effect: 'send image', tag: '<IMAGE:file>' },
+  I: { effect: 'send image', tag: '<IMAGE:file>' },
+  p: { effect: 'pause transmit text', tag: '<PAUSE>' },
+  P: { effect: 'pause transmit text', tag: '<PAUSE>' },
+  r: { effect: 'end transmission', tag: '<RX>' },
+  R: { effect: 'end transmission', tag: '<RX>' },
+  L: { effect: 'log the QSO', tag: '<LNW>' },
+  C: { effect: 'clear the QSO fields', tag: '<CLRLOG>' },
+  '!': { effect: 'run the next queued <!...> command' },
+};
+
+/**
+ * One macro body as fldigi holds it in memory: source lines joined, with only
+ * the last '\n' marker on each line turned into a newline.
+ *
+ * @typedef {object} MacroBody
+ * @property {string} text
+ * @property {{line:number, col:number}[]} pos  Source position of each character.
+ */
+
+/**
+ * Rebuild macro bodies the way loadMacros() does, and report comment lines
+ * that fall between two body lines of the same macro (W013).
+ *
+ * @param {string[]} lines
+ * @param {Finding[]} out
+ * @returns {MacroBody[]}
+ */
+function collectBodies(lines, out) {
+  /** @type {Map<number, MacroBody>} */
+  const bodies = new Map();
+  let current = 0; // fldigi initialises its macro counter to 0
+  let sawBody = false;
+  /** @type {number[]} comment lines seen since the last body line */
+  let comments = [];
+
+  for (let n = 1; n < lines.length; n++) {
+    const line = lines[n];
+    if (!line.length) continue;
+    if (line.startsWith('//')) {
+      if (sawBody) comments.push(n);
+      continue;
+    }
+    if (line.startsWith('/$')) {
+      sawBody = false;
+      comments = [];
+      // With no space after the number the line is ignored (E003).
+      if (line.indexOf(' ', 3) !== -1) current = atoi(line.slice(3));
+      continue;
+    }
+
+    for (const c of comments) {
+      out.push({
+        line: c,
+        startCol: 0,
+        endCol: lines[c].length,
+        severity: 'info',
+        code: 'W013',
+        message:
+          `Comment line inside a macro body. fldigi drops every line that starts ` +
+          `with '//', so this is not sent. If it is meant as text, start the line ` +
+          `with something else.`,
+      });
+    }
+    comments = [];
+    sawBody = true;
+
+    let body = bodies.get(current);
+    if (!body) {
+      body = { text: '', pos: [] };
+      bodies.set(current, body);
+    }
+    const marker = line.lastIndexOf('\\n');
+    const kept = marker === -1 ? line.length : marker;
+    for (let col = 0; col < kept; col++) body.pos.push({ line: n, col });
+    body.text += line.slice(0, kept);
+    if (marker !== -1) {
+      body.pos.push({ line: n, col: marker });
+      body.text += '\n';
+    }
+  }
+  return [...bodies.values()];
+}
+
+/**
+ * Rules that need a whole macro at once: W009-W012 and W014.
+ *
+ * @param {MacroBody} body
+ * @param {{immediate:Set<string>, inline:Set<string>, delayed:Set<string>}} tagSets
+ * @param {Set<string>} modems  Uppercased modem names.
+ * @param {Finding[]} out
+ */
+function checkMacroBody(body, tagSets, modems, out) {
+  const { text, pos } = body;
+  /** @type {(from:number, to:number, sev:Severity, code:string, msg:string)=>void} */
+  const add = (from, to, severity, code, message) => {
+    // A range that crosses source lines is trimmed to its first line.
+    let last = from;
+    while (last + 1 < to && pos[last + 1].line === pos[from].line) last++;
+    out.push({
+      line: pos[from].line,
+      startCol: pos[from].col,
+      endCol: pos[last].col + 1,
+      severity,
+      code,
+      message,
+    });
+  };
+
+  /** @type {[number, number][]} every <RX> and '^r', in order */
+  const rx = [];
+  /** @type {[number, number]|null} */
+  let get = null;
+  let transmits = false;
+  // <MODEM:> acts while the macro is expanded, before any text is sent, so the
+  // last one decides the starting mode. <!MODEM:> acts where it stands.
+  // <@MODEM:> acts after the switch to receive and cannot affect this text.
+  let startsInHell = false;
+  /** @type {{at:number, hell:boolean}[]} */
+  const modeChanges = [];
+  /** @type {[number, number][]} runs of characters Hell fonts cannot draw */
+  const unprintable = [];
+
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+
+    if (c === '<') {
+      const tag = /^<([!@]?)([^:>]*)(?::([^>]*))?>/.exec(text.slice(i));
+      if (tag) {
+        const end = i + tag[0].length;
+        const name = tag[2].toUpperCase();
+        if (!tag[1] && name === 'EXEC') {
+          const close = text.indexOf('</EXEC>', end);
+          if (close === -1) break; // E007/E008 already cover this
+          i = close + '</EXEC>'.length - 1;
+          continue;
+        }
+        const sets =
+          tag[1] === '!' ? tagSets.inline : tag[1] === '@' ? tagSets.delayed : tagSets.immediate;
+        if (sets.has(name) || STRUCTURAL_TAGS.has(name) || name.startsWith('#')) {
+          if (!tag[1]) {
+            if (name === 'RX') rx.push([i, end]);
+            if (name === 'GET') get = get || [i, end];
+            if (name === 'TX' || name === 'TX/RX' || name === 'RX') transmits = true;
+          }
+          if (name === 'MODEM' && tag[1] !== '@') {
+            const modem = (tag[3] || '').split(':')[0].toUpperCase();
+            if (modems.has(modem)) {
+              // The FSK Hell modes are named FSKH245 and FSKH105.
+              const hell = /HELL|^FSKH/.test(modem);
+              if (tag[1] === '!') modeChanges.push({ at: i, hell });
+              else startsInHell = hell;
+            }
+          }
+          i = end - 1;
+          continue;
+        }
+        // An unknown tag is sent as literal text, so keep scanning inside it.
+      }
+    }
+
+    if (c === '^') {
+      const next = text[i + 1];
+      // '^^' is literal, except that expandMacro() still finds the '^r' in '^^r'.
+      if (next === '^' && text[i + 2] !== 'r') { i++; continue; }
+      const control = next === undefined ? undefined : CARET_CONTROLS[next];
+      if (!control) continue;
+
+      if (next === 'i' || next === 'I') {
+        const close = text[i + 2] === '[' ? text.indexOf(']', i + 3) : -1;
+        if (close === -1) {
+          const why =
+            text[i + 2] === '['
+              ? `has no closing ']', so fldigi consumes the rest of the text as a file name`
+              : `is not followed by '[', so fldigi discards the next character and sends nothing`;
+          add(i, i + 2, 'warning', 'W010', `Image sequence '^${next}' ${why}. Use <IMAGE:file>.`);
+          i++;
+          continue;
+        }
+      }
+
+      const hint = control.tag
+        ? `Use ${control.tag} if that is intended.`
+        : `Queued tags add it themselves; do not type it.`;
+      add(
+        i, i + 2, 'warning', 'W009',
+        `'^${next}' is an fldigi control sequence (${control.effect}) and will not be sent as text. ${hint}`
+      );
+      if (next === 'r') rx.push([i, i + 2]);
+      i++;
+      continue;
+    }
+
+    if (c !== '\n' && (c < ' ' || c > '~')) {
+      const run = unprintable[unprintable.length - 1];
+      if (run && run[1] === i && pos[i].line === pos[i - 1].line) run[1] = i + 1;
+      else unprintable.push([i, i + 1]);
+    }
+  }
+
+  for (const [from, to] of rx.slice(1)) {
+    add(
+      from, to, 'warning', 'W011',
+      `More than one <RX> or '^r' in this macro. fldigi moves only the first one to the ` +
+        `end; this one stays here and ends the transmission, so text after it is not sent.`
+    );
+  }
+
+  if (get && transmits) {
+    add(
+      get[0], get[1], 'warning', 'W012',
+      `<GET> makes fldigi discard the whole expanded macro, including its <RX>, after ` +
+        `filling Name, QTH and Loc. No text is sent, but <TX> can still key the ` +
+        `transmitter. Use <GET> only in macros that fill fields.`
+    );
+  }
+
+  for (const [from, to] of unprintable) {
+    let hell = startsInHell;
+    for (const m of modeChanges) if (m.at < from) hell = m.hell;
+    if (!hell) continue;
+    add(
+      from, to, 'info', 'W014',
+      `Hell modes only have glyphs for printable ASCII. Each byte of this text is sent ` +
+        `as a blank gap.`
+    );
+  }
 }
 
 /**

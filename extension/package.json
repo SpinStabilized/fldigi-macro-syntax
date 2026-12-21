@@ -3,7 +3,7 @@
   "publisher": "spinstabilized",
   "displayName": "fldigi Macro Syntax",
   "description": "Syntax highlighting and diagnostics for fldigi .mdf macro definition files",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "keywords": [
     "fldigi",

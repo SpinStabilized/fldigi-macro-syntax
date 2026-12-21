@@ -194,5 +194,87 @@ test('W004 on mismatch', () =>
 test('no W004 when convention holds', () =>
   assert.ok(!codes(doc('// Macro # 1', '/$ 0 X', '<TX>')).includes('W004')));
 
+console.log('\ncaret control sequences');
+for (const seq of ['^r', '^R', '^p', '^P', '^L', '^C', '^!', '^a', '^A']) {
+  test(`W009 on ${seq}`, () =>
+    assert.deepStrictEqual(codes(doc('/$ 0 X', `CQ ${seq} K`)), ['W009']));
+}
+test('W009 covers just the sequence', () => {
+  const [f] = analyze(doc('/$ 0 X', 'CQ ^L K'), TAG_DATA);
+  assert.deepStrictEqual([f.line, f.startCol, f.endCol, f.severity], [2, 3, 5, 'warning']);
+});
+test('other ^x pairs are literal', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '^5 ^l ^c ^^ ^^L ^')), []));
+test('W009 on ^^r, which expandMacro() still finds', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '^^r')), ['W009']));
+test('^r inside EXEC is shell text', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<EXEC>grep ^r f</EXEC>')), []));
+test('^r inside multi-line EXEC is shell text', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<EXEC>', 'grep ^r f', '</EXEC>')), []));
+test('^r inside a tag argument is ignored', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<COMMENT:^r>')), []));
+test('^r after </EXEC> is still checked', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<EXEC>ls</EXEC> ^r')), ['W009']));
+test('W009 when lines join to form ^r', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', 'a^', 'rb')), ['W009']));
+test('\\n marker keeps ^ and r apart', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', 'a^\\n', 'rb')), []));
+test('W010 on ^i without [', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '^iX')), ['W010']));
+test('W010 on ^i[ without ]', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '^i[pic.png')), ['W010']));
+test('W009, not W010, on well-formed ^i[file]', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '^i[pic.png]')), ['W009']));
+
+console.log('\nmultiple <RX>');
+test('W011 on the second <RX> only', () => {
+  const found = analyze(doc('/$ 0 X', '<TX>a<RX>b<rx>c'), TAG_DATA);
+  assert.deepStrictEqual(found.map((d) => [d.code, d.startCol]), [['W011', 10]]);
+});
+test('W011 across lines', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<TX>a<RX>', 'b<RX>')), ['W011']));
+test('W011 when ^r follows <RX>', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<RX>^r')), ['W009', 'W011']));
+test('one <RX> per macro is fine', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<TX>a<RX>', '/$ 1 Y', '<TX>b<RX>')), []));
+test('<RX> inside EXEC is not counted', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<EXEC>echo <RX></EXEC><RX>')), []));
+
+console.log('\n<GET>');
+test('<GET> alone is fine', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<GET>$NAME Bob $QTH Columbia')), []));
+for (const tag of ['<TX>', '<TX/RX>', '<RX>']) {
+  test(`W012 on <GET> with ${tag}`, () =>
+    assert.deepStrictEqual(codes(doc('/$ 0 X', `${tag}<GET>$NAME Bob $QTH Columbia`)), ['W012']));
+}
+
+console.log('\ncomments inside a body');
+test('W013 between two body lines', () => {
+  const found = analyze(doc('/$ 0 X', 'a\\n', '// note', '', 'b\\n'), TAG_DATA);
+  assert.deepStrictEqual(found.map((d) => [d.code, d.line, d.severity]), [['W013', 3, 'info']]);
+});
+test('no W013 before the first definition', () =>
+  assert.deepStrictEqual(codes(doc('// note', '/$ 0 X', 'a')), []));
+test('no W013 right after a definition', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '// note', 'a')), []));
+test('no W013 between macros', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', 'a', '//', '// Macro # 2', '/$ 1 Y', 'b')), []));
+
+console.log('\nnon-ASCII text in Hell modes');
+for (const modem of ['FELDHELL', 'feldhell', 'HELL80', 'FSKH105']) {
+  test(`W014 with <MODEM:${modem}>`, () =>
+    assert.deepStrictEqual(codes(doc('/$ 0 X', `<MODEM:${modem}>caf\u00e9`)), ['W014']));
+}
+test('no W014 without a Hell mode', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<MODEM:BPSK31>caf\u00e9', '/$ 1 Y', '\u00e9')), []));
+test('no W014 for ASCII text', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '<MODEM:FELDHELL>cafe ~\\n')), []));
+test('W014 applies only after <!MODEM:>', () => {
+  const found = analyze(doc('/$ 0 X', '\u00e9<!MODEM:FELDHELL>\u00e9'), TAG_DATA);
+  assert.deepStrictEqual(found.map((d) => [d.code, d.startCol]), [['W014', 18]]);
+});
+test('no W014 for <@MODEM:>, which acts after receive', () =>
+  assert.deepStrictEqual(codes(doc('/$ 0 X', '\u00e9<@MODEM:FELDHELL>')), []));
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

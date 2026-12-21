@@ -8,7 +8,7 @@ Syntax highlighting and diagnostics for fldigi macro definition (`.mdf`) files i
 - Tag names are matched case-insensitively, just like fldigi.
 - FLTK button label symbols, including formatting prefixes and the `@@` escape.
 - `<EXEC>` blocks, `<COMMENT:>` tags, and `\n` line markers.
-- 18 diagnostics that catch failures fldigi handles silently.
+- 24 diagnostics that catch failures fldigi handles silently.
 
 The grammar is generated from fldigi's own source, so it never drifts from the program.
 
@@ -23,7 +23,7 @@ Reload the VS Code window afterward. Grammar changes do not hot-reload.
 
 ## Diagnostics
 
-Each rule maps to real behavior in fldigi's `loadMacros()` or `expandMacro()`.
+Each rule maps to real behavior in fldigi's `loadMacros()`, `expandMacro()`, or `get_tx_char()`.
 
 | Code | Severity | Problem                                                              |
 | ---- | -------- | -------------------------------------------------------------------- |
@@ -44,7 +44,13 @@ Each rule maps to real behavior in fldigi's `loadMacros()` or `expandMacro()`.
 | W003 | warning  | Only the last `\n` on a line becomes a newline                       |
 | W007 | warning  | Body text before any `/$` is added to macro 0                        |
 | W008 | warning  | `<MACROS:>` path is empty                                            |
+| W009 | warning  | `^` control sequence such as `^r`, acted on instead of sent          |
+| W010 | warning  | `^i` without `[file]`, swallows text                                 |
+| W011 | warning  | More than one `<RX>` or `^r`, the later one ends TX early            |
+| W012 | warning  | `<GET>` in a macro that transmits, no text is sent                   |
 | W004 | info     | `// Macro # N` comment disagrees with the `/$` number                |
+| W013 | info     | `//` line inside a macro body is dropped                             |
+| W014 | info     | Non-ASCII text in a Hell mode is sent as blank gaps                  |
 
 A failed `<MACROS:>` load is destructive. fldigi replaces your macros with defaults, then saves them.
 
