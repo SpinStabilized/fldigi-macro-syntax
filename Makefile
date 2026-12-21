@@ -1,7 +1,7 @@
 # Makefile for deploying vscode syntax highlighter updates to the .vscode/extensions directory
 
 SRC_DIR       := ./extension/
-DEST_DIR      := ~/.vscode/extensions/fldigi-macro-syntax/
+DEST_DIR      := ~/.vscode/extensions/spinstabilized.fldigi-macro-syntax/
 
 # Path to an unpacked fldigi source tree. Override on the command line:
 #   make grammar FLDIGI_SRC=~/src/fldigi-4.2.13

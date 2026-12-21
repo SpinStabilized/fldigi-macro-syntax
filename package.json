@@ -1,6 +1,7 @@
 {
   "name": "fldigi-macro-syntax-dev",
-  "version": "0.1.0",
+  "publisher": "spinstabilized",
+  "version": "0.2.0",
   "private": true,
   "description": "Development tooling for the fldigi-macro-syntax extension. This is NOT the extension manifest -- that lives in extension/package.json and is the only one that ships.",
   "scripts": {

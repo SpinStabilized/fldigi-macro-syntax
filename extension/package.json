@@ -1,5 +1,6 @@
 {
   "name": "fldigi-macro-syntax",
+  "publisher": "spinstabilized",
   "displayName": "fldigi Macro Syntax",
   "description": "Syntax highlighting and diagnostics for fldigi .mdf macro definition files",
   "version": "0.1.0",
